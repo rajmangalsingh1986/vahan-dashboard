@@ -790,21 +790,27 @@ def render_scope(scope_label: str, scope: str, state_code: str) -> None:
                         rto_maker_df, rto_choice, seg_def["col_code"],
                         current_period, prior_period, yoy_period,
                     )
-                    container.dataframe(
-                        style_growth(rto_maker_breakdown, [
-                            "MoM %", "YoY %", "Share MoM (pts)", "Share YoY (pts)",
-                        ]),
-                        width="stretch", hide_index=True,
-                        column_config={
-                            "Volume": st.column_config.NumberColumn(format="%d"),
-                            "Market share %": st.column_config.NumberColumn(format="%.2f%%"),
-                            "MoM %": st.column_config.NumberColumn(format="%+.1f%%"),
-                            "YoY %": st.column_config.NumberColumn(format="%+.1f%%"),
-                            "Share MoM (pts)": st.column_config.NumberColumn(format="%+.2f"),
-                            "Share YoY (pts)": st.column_config.NumberColumn(format="%+.2f"),
-                        },
-                        key=f"{scope_label}_{seg_name}_rto_maker_detail",
-                    )
+                    if rto_maker_breakdown.empty:
+                        container.caption(
+                            f"No {seg_name.lower()} registrations at this RTO "
+                            f"in {current_period[1].title()} {current_period[0]}."
+                        )
+                    else:
+                        container.dataframe(
+                            style_growth(rto_maker_breakdown, [
+                                "MoM %", "YoY %", "Share MoM (pts)", "Share YoY (pts)",
+                            ]),
+                            width="stretch", hide_index=True,
+                            column_config={
+                                "Volume": st.column_config.NumberColumn(format="%d"),
+                                "Market share %": st.column_config.NumberColumn(format="%.2f%%"),
+                                "MoM %": st.column_config.NumberColumn(format="%+.1f%%"),
+                                "YoY %": st.column_config.NumberColumn(format="%+.1f%%"),
+                                "Share MoM (pts)": st.column_config.NumberColumn(format="%+.2f"),
+                                "Share YoY (pts)": st.column_config.NumberColumn(format="%+.2f"),
+                            },
+                            key=f"{scope_label}_{seg_name}_rto_maker_detail",
+                        )
 
                 with container.expander("RTO-level detail (annual)"):
                     seg_rows = rto_year_df[rto_year_df["col_label"].str.upper() == seg_def["col_code"]]

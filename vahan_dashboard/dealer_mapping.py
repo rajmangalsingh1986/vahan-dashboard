@@ -206,4 +206,16 @@ def rto_maker_detail(
                 round(share - y_share, 2) if share is not None and y_share is not None else None
             ),
         })
-    return pd.DataFrame(rows).sort_values("Volume", ascending=False)
+    columns = [
+        "Maker", "Volume", "Market share %", "MoM %", "YoY %",
+        "Share MoM (pts)", "Share YoY (pts)",
+    ]
+    if not rows:
+        # A small RTO can genuinely have zero registrations in one segment
+        # this month (e.g. no Commercial/LGV sales at all) -- pd.DataFrame([])
+        # would otherwise come back with no columns whatsoever, and
+        # .sort_values("Volume") crashes on that (KeyError locally, seen as
+        # an AttributeError on Streamlit Cloud's pandas version -- same root
+        # cause, just a version-dependent error message on an empty frame).
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(rows, columns=columns).sort_values("Volume", ascending=False)
