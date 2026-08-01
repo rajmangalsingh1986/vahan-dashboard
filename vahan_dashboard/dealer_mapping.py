@@ -142,3 +142,68 @@ def dealership_maker_rollup(
             ),
         })
     return pd.DataFrame(rows)
+
+
+def rto_maker_detail(
+    rto_maker_df: pd.DataFrame, rto_name: str, col_code: str,
+    current: tuple[str, str], prior: tuple[str, str], yoy: tuple[str, str],
+) -> pd.DataFrame:
+    """Every maker's volume and market share *within a single RTO*, for one
+    segment (col_code = "LMV" or "LGV") -- the drill-down one level below
+    dealership_maker_rollup, once a user has picked a specific RTO rather
+    than viewing its whole dealership. Same three-snapshot mechanism (see
+    jobs.fetch_up_rto_maker_data): current/prior for MoM, current/yoy for
+    YoY. Market share % here is a maker's volume / all makers' volume
+    within just this one RTO (tractors included -- no exclusion, same as
+    dealership_maker_rollup and the RTO-level Total Volume it's built on).
+
+    Returns one row per maker that had any volume in the current snapshot:
+    Maker, Volume, Market share %, MoM %, YoY %, Share MoM (pts), Share YoY
+    (pts) -- sorted by Volume descending.
+    """
+    rto_key = rto_name.strip().upper()
+    df = rto_maker_df[
+        (rto_maker_df["col_label"].str.upper() == col_code)
+        & (rto_maker_df["rto"].str.strip().str.upper() == rto_key)
+    ]
+
+    def snapshot(period: tuple[str, str]) -> pd.Series:
+        yr, mo = period
+        snap = df[(df["year"].astype(str) == str(yr)) & (df["month"] == mo)]
+        return snap.groupby("row_label")["value"].sum()
+
+    cur = snapshot(current)
+    prior_s = snapshot(prior)
+    yoy_s = snapshot(yoy)
+    # Vahan's Maker x Vehicle Category grid lists every manufacturer it
+    # knows about, even ones with zero registrations at this RTO this month
+    # -- keeping those rows would bury the makers who actually sold here
+    # under ~60 rows of zeros for a single RTO's worth of data.
+    cur_total, prior_total, yoy_total = cur.sum(), prior_s.sum(), yoy_s.sum()
+    cur = cur[cur > 0]
+
+    rows = []
+    for maker in cur.index:
+        val = cur.get(maker, 0)
+        share = (val / cur_total * 100) if cur_total else None
+
+        p_val = prior_s.get(maker, 0)
+        p_share = (p_val / prior_total * 100) if prior_total else None
+
+        y_val = yoy_s.get(maker, 0)
+        y_share = (y_val / yoy_total * 100) if yoy_total else None
+
+        rows.append({
+            "Maker": maker,
+            "Volume": val,
+            "Market share %": round(share, 2) if share is not None else None,
+            "MoM %": ((val - p_val) / p_val * 100) if p_val else None,
+            "YoY %": ((val - y_val) / y_val * 100) if y_val else None,
+            "Share MoM (pts)": (
+                round(share - p_share, 2) if share is not None and p_share is not None else None
+            ),
+            "Share YoY (pts)": (
+                round(share - y_share, 2) if share is not None and y_share is not None else None
+            ),
+        })
+    return pd.DataFrame(rows).sort_values("Volume", ascending=False)

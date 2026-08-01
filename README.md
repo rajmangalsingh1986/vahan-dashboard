@@ -232,6 +232,18 @@ that's been fetched.
   dealership, three snapshots -> MoM/YoY) -- No tractor exclusion here
   (unlike the Maker Watchlist), since Total Volume is meant to represent
   the whole territory, tractors included.
+- **Dealership / RTO drill-down selectors**: two selectboxes above the
+  dealership rollup table let a user narrow every table in this section to
+  one dealership and/or one specific RTO, instead of always seeing every
+  dealership/RTO in the selected sub-state. The RTO selectbox cascades from
+  the dealership choice (options = just that dealership's RTOs) but either
+  can be left on "All" independently. Picking a specific RTO also adds a
+  **maker-by-maker breakdown for just that RTO** (`dealer_mapping.rto_maker_detail`
+  -- Volume, Market share %, MoM %, YoY %, Share MoM/YoY (pts), one row per
+  maker with nonzero volume that month; Vahan's raw grid lists every
+  manufacturer it knows about including ones with zero sales at that RTO,
+  so zero-volume rows are dropped rather than burying real data under ~60
+  rows of zeros).
 - **District Growth Map**: a real Uttar Pradesh district-boundary
   choropleth (green = growth, red = degrowth, diverging around 0% YoY).
   District boundaries come from a third-party public dataset --

@@ -721,6 +721,27 @@ def render_scope(scope_label: str, scope: str, state_code: str) -> None:
             if sub_state_choice != "All":
                 rto_year_df = rto_year_df[rto_year_df["sub_state"] == sub_state_choice]
 
+            # Optional drill-down to one dealership and/or one RTO within
+            # it, instead of always showing every dealership/RTO in the
+            # selected sub-state. RTO options cascade from the dealership
+            # choice (a dealership can cover several RTOs; an RTO belongs to
+            # exactly one dealership) but either can be left on "All"
+            # independently -- e.g. jump straight to a known RTO without
+            # picking its dealership first.
+            picker_col1, picker_col2 = st.columns(2)
+            dealership_options = ["All"] + sorted(rto_year_df["dealership"].unique())
+            dealership_choice = picker_col1.selectbox(
+                "Dealership", dealership_options, key=f"{scope_label}_dealership",
+            )
+            rto_scope_df = (
+                rto_year_df if dealership_choice == "All"
+                else rto_year_df[rto_year_df["dealership"] == dealership_choice]
+            )
+            rto_options = ["All"] + sorted(rto_scope_df["row_label"].unique())
+            rto_choice = picker_col2.selectbox(
+                "RTO", rto_options, key=f"{scope_label}_rto",
+            )
+
             mm_matcher = growth.exact_matcher("MAHINDRA & MAHINDRA LIMITED")
             yoy_period = (str(int(current_period[0]) - 1), current_period[1])
             sub_state_filter = None if sub_state_choice == "All" else sub_state_choice
@@ -732,6 +753,8 @@ def render_scope(scope_label: str, scope: str, state_code: str) -> None:
                     rto_maker_df, dealer_map, mm_matcher, seg_def["col_code"],
                     current_period, prior_period, yoy_period, sub_state=sub_state_filter,
                 )
+                if dealership_choice != "All":
+                    dealer_rollup = dealer_rollup[dealer_rollup["Dealership"] == dealership_choice]
                 dealer_rollup = dealer_rollup.rename(columns={
                     "Maker Volume": "M&M Volume",
                     "Maker MoM %": "M&M MoM %",
@@ -758,8 +781,37 @@ def render_scope(scope_label: str, scope: str, state_code: str) -> None:
                     key=f"{scope_label}_{seg_name}_dealer_rollup",
                 )
 
+                if rto_choice != "All":
+                    # Every maker's volume/share *within just this one RTO*
+                    # -- the drill-down one level below the dealership
+                    # rollup above, for whichever single RTO was picked.
+                    container.markdown(f"RTO detail -- **{rto_choice}**")
+                    rto_maker_breakdown = dealer_mapping.rto_maker_detail(
+                        rto_maker_df, rto_choice, seg_def["col_code"],
+                        current_period, prior_period, yoy_period,
+                    )
+                    container.dataframe(
+                        style_growth(rto_maker_breakdown, [
+                            "MoM %", "YoY %", "Share MoM (pts)", "Share YoY (pts)",
+                        ]),
+                        width="stretch", hide_index=True,
+                        column_config={
+                            "Volume": st.column_config.NumberColumn(format="%d"),
+                            "Market share %": st.column_config.NumberColumn(format="%.2f%%"),
+                            "MoM %": st.column_config.NumberColumn(format="%+.1f%%"),
+                            "YoY %": st.column_config.NumberColumn(format="%+.1f%%"),
+                            "Share MoM (pts)": st.column_config.NumberColumn(format="%+.2f"),
+                            "Share YoY (pts)": st.column_config.NumberColumn(format="%+.2f"),
+                        },
+                        key=f"{scope_label}_{seg_name}_rto_maker_detail",
+                    )
+
                 with container.expander("RTO-level detail (annual)"):
                     seg_rows = rto_year_df[rto_year_df["col_label"].str.upper() == seg_def["col_code"]]
+                    if dealership_choice != "All":
+                        seg_rows = seg_rows[seg_rows["dealership"] == dealership_choice]
+                    if rto_choice != "All":
+                        seg_rows = seg_rows[seg_rows["row_label"] == rto_choice]
                     rto_detail = (
                         seg_rows[["row_label", "district", "dealership", "sub_state", "value"]]
                         .rename(columns={
@@ -790,7 +842,10 @@ def render_scope(scope_label: str, scope: str, state_code: str) -> None:
                 "YTD-vs-full-year comparisons. \"(no dealership assigned)\" "
                 "covers RTOs with no dealership on file (mostly Western UP). "
                 "The RTO-level detail expander is still the annual "
-                "(YTD) Rto x Vehicle Category figure, for reference."
+                "(YTD) Rto x Vehicle Category figure, for reference. Use "
+                "the Dealership/RTO selectors above to narrow every table "
+                "here to one dealership and/or one specific RTO; picking an "
+                "RTO also adds a maker-by-maker breakdown for just that RTO."
             )
 
         # -------------------------------------------------------------
