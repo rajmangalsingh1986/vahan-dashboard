@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+data/*.db
+# Organization's own dealer/territory data -- not for a public repo.
+data/up_rto_dealer_mapping.csv
+.claude/
+.streamlit/secrets.toml

@@ -1,0 +1,454 @@
+"""Month-over-month and year-over-year growth calculations.
+
+Works on the long-format rows stored by vahan_dashboard.storage for any
+"X=Month Wise" job (row_label, col_label, value, year). "Latest month" is
+whatever the last month column present for the most recent year is --
+Vahan simply doesn't render columns for months that haven't happened yet,
+so the last column in the current year's fetch is the current reporting
+month.
+
+CAUTION for annual_segment_share / annual_group_share: these work on jobs
+with NO month dimension (e.g. Vehicle Category x Fuel), so the "value" for
+the current year is whatever Vahan has accumulated so far this year (a
+partial-year, year-to-date total), while the prior year's "value" is a
+complete 12-month total. Comparing those two totals directly as a plain
+volume YoY % is invalid -- a 7-month total will always look like severe
+degrowth against a 12-month total regardless of the real trend. These
+functions still return prior_share_pct / yoy_pts (percentage-point
+change), which is far less distorted since both years' shares are
+computed the same way *within* their own period, but callers should never
+present a raw value-vs-value YoY comparison from these two functions
+without clearly labeling the current year as year-to-date (see app.py's
+`ytd_label`). This surfaced as a real user-facing bug once (Fuel Overview
+briefly showed strong "degrowth" that was actually a Jan-Jul vs Jan-Dec
+comparison artifact) -- don't reintroduce it.
+
+mom_segment_share / mom_group_share sidestep this: the Vahan page has a
+separate month drill-down selector (independent of the Y/X axis choice --
+see scraper.set_month_drilldown) that narrows an otherwise month-less job
+down to one specific month, so "this month" and "last month" are both
+true single-month totals, directly comparable. Callers must fetch both
+month snapshots (current + prior_month()) and tag rows with a "month"
+column for these functions to filter on.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from vahan_dashboard import config
+
+
+def exact_matcher(label: str):
+    target = label.strip().upper()
+    return lambda x: str(x).strip().upper() == target
+
+
+def keyword_matcher(keywords: list[str]):
+    upper_keywords = [k.upper() for k in keywords]
+    return lambda x: any(k in str(x).upper() for k in upper_keywords)
+
+
+def exact_set_matcher(values: list[str]):
+    """Like exact_matcher, but true if the value equals ANY of several
+    exact strings (not a substring match) -- for groups like FUEL_GROUPS
+    made of several precise raw values that must not overlap.
+    """
+    upper_values = {v.strip().upper() for v in values}
+    return lambda x: str(x).strip().upper() in upper_values
+
+
+def matched_row_labels(df: pd.DataFrame, row_matcher) -> list[str]:
+    if df.empty:
+        return []
+    return sorted(df.loc[df["row_label"].apply(row_matcher), "row_label"].unique())
+
+
+def month_wise_totals(df: pd.DataFrame, row_matcher) -> dict[str, dict[str, float]]:
+    """Sum matched rows' values per (year, month), ignoring the TOTAL column.
+
+    Returns {year_str: {MONTH_ABBR: value}}.
+    """
+    if df.empty:
+        return {}
+    matched = df[df["row_label"].apply(row_matcher)]
+    matched = matched[matched["col_label"].str.upper().isin(config.MONTH_ORDER)]
+    if matched.empty:
+        return {}
+    result: dict[str, dict[str, float]] = {}
+    for yr, g in matched.groupby(matched["year"].astype(str)):
+        result[yr] = g.groupby(g["col_label"].str.upper())["value"].sum().to_dict()
+    return result
+
+
+def compute_growth(series_by_year: dict[str, dict[str, float]]) -> dict | None:
+    """Given {year: {month: value}}, compute MoM and YoY growth off the
+    latest available month. Returns None if there isn't enough data.
+    """
+    if not series_by_year:
+        return None
+    years_sorted = sorted(series_by_year, key=int)
+    latest_year = years_sorted[-1]
+    latest_series = series_by_year[latest_year]
+    months_present = [m for m in config.MONTH_ORDER if m in latest_series]
+    if not months_present:
+        return None
+
+    latest_month = months_present[-1]
+    latest_value = latest_series[latest_month]
+    idx = config.MONTH_ORDER.index(latest_month)
+
+    if idx > 0:
+        mom_month = config.MONTH_ORDER[idx - 1]
+        mom_value = latest_series.get(mom_month)
+    else:
+        mom_month = "DEC"
+        prior_year = str(int(latest_year) - 1)
+        mom_value = series_by_year.get(prior_year, {}).get("DEC")
+
+    yoy_year = str(int(latest_year) - 1)
+    yoy_value = series_by_year.get(yoy_year, {}).get(latest_month)
+
+    def pct(curr, prev):
+        if prev is None or prev == 0:
+            return None
+        return (curr - prev) / prev * 100
+
+    return {
+        "latest_year": latest_year,
+        "latest_month": latest_month,
+        "latest_value": latest_value,
+        "mom_month": mom_month,
+        "mom_value": mom_value,
+        "mom_pct": pct(latest_value, mom_value),
+        "yoy_year": yoy_year,
+        "yoy_value": yoy_value,
+        "yoy_pct": pct(latest_value, yoy_value),
+        "series_by_year": series_by_year,
+    }
+
+
+def growth_for(df: pd.DataFrame, row_matcher) -> dict | None:
+    """Convenience: month_wise_totals + compute_growth in one call."""
+    return compute_growth(month_wise_totals(df, row_matcher))
+
+
+def market_totals(df: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Sum EVERY row's value per (year, month) -- i.e. the whole market a
+    Maker x Month Wise frame covers (national or a given state's scope).
+    """
+    return month_wise_totals(df, lambda _row: True)
+
+
+def market_share_growth(df: pd.DataFrame, row_matcher) -> dict | None:
+    """Current-month and prior-month market share (%) for the rows matched
+    by row_matcher, and the point change between them. Reuses
+    compute_growth purely to get the latest/prior month + year figured out
+    consistently (including the December-of-prior-year case for January).
+    Returns None if there isn't enough data for either the maker or the
+    market total.
+    """
+    maker_series = month_wise_totals(df, row_matcher)
+    g = compute_growth(maker_series)
+    if g is None:
+        return None
+    market_series = market_totals(df)
+
+    if config.MONTH_ORDER.index(g["latest_month"]) > 0:
+        mom_year = g["latest_year"]
+    else:
+        mom_year = str(int(g["latest_year"]) - 1)
+
+    def share(year: str, month: str) -> float | None:
+        total = market_series.get(year, {}).get(month)
+        value = maker_series.get(year, {}).get(month)
+        if not total or value is None:
+            return None
+        return value / total * 100
+
+    current_share = share(g["latest_year"], g["latest_month"])
+    prior_share = share(mom_year, g["mom_month"])
+    share_growth_pts = (
+        current_share - prior_share
+        if current_share is not None and prior_share is not None
+        else None
+    )
+    yoy_share = share(g["yoy_year"], g["latest_month"])
+    yoy_share_pts = (
+        current_share - yoy_share
+        if current_share is not None and yoy_share is not None
+        else None
+    )
+    return {
+        "latest_month": g["latest_month"],
+        "latest_year": g["latest_year"],
+        "mom_month": g["mom_month"],
+        "mom_year": mom_year,
+        "current_share": current_share,
+        "prior_share": prior_share,
+        "share_growth_pts": share_growth_pts,
+        "yoy_year": g["yoy_year"],
+        "yoy_share": yoy_share,
+        "yoy_share_pts": yoy_share_pts,
+    }
+
+
+def annual_segment_share(
+    df: pd.DataFrame, row_matcher, col_code: str, exclude_matcher=None
+) -> dict | None:
+    """Market share within one segment for the latest year in a Maker x
+    Vehicle Category frame, plus the prior year's share and the point
+    change between them (YoY -- there's no month dimension in this job,
+    so no MoM here; see market_share_growth for the all-categories
+    monthly equivalent). A matched maker's registrations under col_code /
+    *all* makers' registrations under col_code. If exclude_matcher is
+    given, matching rows (e.g. tractor/farm-equipment entities) are
+    dropped from both the numerator and the total-market denominator
+    before computing anything, for both years.
+    """
+    if df.empty:
+        return None
+    years_present = sorted(df["year"].astype(int).unique())
+    latest_year = years_present[-1]
+    prior_year = latest_year - 1
+
+    def share_for(yr: int):
+        year_df = df[df["year"].astype(int) == yr]
+        if exclude_matcher is not None:
+            year_df = year_df[~year_df["row_label"].apply(exclude_matcher)]
+        total_market = year_df.loc[year_df["col_label"].str.upper() == col_code, "value"].sum()
+        matched_rows = year_df[year_df["row_label"].apply(row_matcher)]
+        value = matched_rows.loc[matched_rows["col_label"].str.upper() == col_code, "value"].sum()
+        share = (value / total_market * 100) if total_market else None
+        return value, total_market, share, sorted(matched_rows["row_label"].unique())
+
+    value, total_market, share_pct, matched_entities = share_for(latest_year)
+    if prior_year in years_present:
+        _, _, prior_share_pct, _ = share_for(prior_year)
+    else:
+        prior_share_pct = None
+
+    yoy_pts = (
+        share_pct - prior_share_pct
+        if share_pct is not None and prior_share_pct is not None
+        else None
+    )
+
+    return {
+        "year": int(latest_year),
+        "value": value,
+        "total_market": total_market,
+        "share_pct": share_pct,
+        "matched_entities": matched_entities,
+        "prior_year": int(prior_year),
+        "prior_share_pct": prior_share_pct,
+        "yoy_pts": yoy_pts,
+    }
+
+
+def annual_group_share(df: pd.DataFrame, row_matcher, col_matcher) -> dict | None:
+    """Like annual_segment_share, but for frames where the "group" being
+    measured is a set of COLUMN values (e.g. a fuel group) within rows
+    matched by row_matcher (e.g. one segment), rather than a single exact
+    column code. Market share = matched value / the matched rows' TOTAL
+    column, for the latest year and the year before it.
+    """
+    if df.empty:
+        return None
+    years_present = sorted(df["year"].astype(int).unique())
+    latest_year = years_present[-1]
+    prior_year = latest_year - 1
+
+    def compute(yr: int):
+        year_df = df[df["year"].astype(int) == yr]
+        matched_rows = year_df[year_df["row_label"].apply(row_matcher)]
+        total = matched_rows.loc[matched_rows["col_label"].str.upper() == "TOTAL", "value"].sum()
+        value = matched_rows.loc[matched_rows["col_label"].apply(col_matcher), "value"].sum()
+        share = (value / total * 100) if total else None
+        return value, total, share
+
+    value, total, share_pct = compute(latest_year)
+    if prior_year in years_present:
+        prior_value, prior_total, prior_share_pct = compute(prior_year)
+    else:
+        prior_value = prior_total = prior_share_pct = None
+
+    yoy_value_pct = (
+        (value - prior_value) / prior_value * 100
+        if prior_value else None
+    )
+    yoy_share_pts = (
+        share_pct - prior_share_pct
+        if share_pct is not None and prior_share_pct is not None
+        else None
+    )
+
+    return {
+        "year": int(latest_year),
+        "value": value,
+        "total": total,
+        "share_pct": share_pct,
+        "prior_year": int(prior_year),
+        "prior_value": prior_value,
+        "prior_share_pct": prior_share_pct,
+        "yoy_value_pct": yoy_value_pct,
+        "yoy_share_pts": yoy_share_pts,
+    }
+
+
+def prior_month(year: str, month: str) -> tuple[str, str]:
+    """(year, month) of the calendar month before the given one, wrapping
+    December of the prior year for January -- e.g. ("2026","JAN") ->
+    ("2025","DEC"). month must be a config.MONTH_ORDER abbreviation.
+    """
+    idx = config.MONTH_ORDER.index(month.upper())
+    if idx == 0:
+        return str(int(year) - 1), "DEC"
+    return year, config.MONTH_ORDER[idx - 1]
+
+
+def mom_segment_share(
+    df: pd.DataFrame, row_matcher, col_code: str,
+    current: tuple[str, str], prior: tuple[str, str],
+    exclude_matcher=None,
+) -> dict | None:
+    """Like annual_segment_share, but comparing two specific (year, month)
+    snapshots from the month drill-down selector (df rows tagged with a
+    non-empty "month" column -- see scraper.set_month_drilldown) instead of
+    two full years. This is what makes MoM possible for jobs (Maker x
+    Vehicle Category, Maker x Fuel) that have no Month-Wise X-axis of their
+    own. current/prior are (year, month) tuples, e.g. ("2026","JUL") and
+    ("2026","JUN"); prior may fall in the year before (see prior_month()).
+    """
+    if df.empty:
+        return None
+
+    def share_for(yr: str, mo: str):
+        snap = df[(df["year"].astype(str) == str(yr)) & (df["month"] == mo)]
+        if exclude_matcher is not None:
+            snap = snap[~snap["row_label"].apply(exclude_matcher)]
+        total_market = snap.loc[snap["col_label"].str.upper() == col_code, "value"].sum()
+        matched_rows = snap[snap["row_label"].apply(row_matcher)]
+        value = matched_rows.loc[matched_rows["col_label"].str.upper() == col_code, "value"].sum()
+        share = (value / total_market * 100) if total_market else None
+        return value, total_market, share
+
+    cur_year, cur_month = current
+    prior_year, prior_mo = prior
+    value, total_market, share_pct = share_for(cur_year, cur_month)
+    _, _, prior_share_pct = share_for(prior_year, prior_mo)
+    if not total_market:
+        return None
+
+    mom_pts = (
+        share_pct - prior_share_pct
+        if share_pct is not None and prior_share_pct is not None
+        else None
+    )
+    return {
+        "year": int(cur_year),
+        "month": cur_month,
+        "value": value,
+        "total_market": total_market,
+        "share_pct": share_pct,
+        "prior_year": int(prior_year),
+        "prior_month": prior_mo,
+        "prior_share_pct": prior_share_pct,
+        "mom_pts": mom_pts,
+    }
+
+
+def mom_group_share(
+    df: pd.DataFrame, row_matcher, col_matcher,
+    current: tuple[str, str], prior: tuple[str, str],
+) -> dict | None:
+    """Like annual_group_share, but comparing two specific (year, month)
+    drill-down snapshots (see mom_segment_share) instead of two full years.
+    """
+    if df.empty:
+        return None
+
+    def compute(yr: str, mo: str):
+        snap = df[(df["year"].astype(str) == str(yr)) & (df["month"] == mo)]
+        matched_rows = snap[snap["row_label"].apply(row_matcher)]
+        total = matched_rows.loc[matched_rows["col_label"].str.upper() == "TOTAL", "value"].sum()
+        value = matched_rows.loc[matched_rows["col_label"].apply(col_matcher), "value"].sum()
+        share = (value / total * 100) if total else None
+        return value, total, share
+
+    cur_year, cur_month = current
+    prior_year, prior_mo = prior
+    value, total, share_pct = compute(cur_year, cur_month)
+    if not total:
+        return None
+    _, _, prior_share_pct = compute(prior_year, prior_mo)
+
+    mom_pts = (
+        share_pct - prior_share_pct
+        if share_pct is not None and prior_share_pct is not None
+        else None
+    )
+    return {
+        "year": int(cur_year),
+        "month": cur_month,
+        "value": value,
+        "total": total,
+        "share_pct": share_pct,
+        "prior_year": int(prior_year),
+        "prior_month": prior_mo,
+        "prior_share_pct": prior_share_pct,
+        "mom_pts": mom_pts,
+    }
+
+
+def mom_maker_group_share(
+    df: pd.DataFrame, row_matcher, col_matcher,
+    current: tuple[str, str], prior: tuple[str, str],
+    exclude_matcher=None,
+) -> dict | None:
+    """A maker's (row_matcher) share of a column GROUP (col_matcher, e.g. a
+    fuel group) within the WHOLE denominator -- all rows' volume in that
+    group, not just the matched maker's own total -- for two specific
+    (year, month) drill-down snapshots. This is the MoM counterpart to the
+    Fuel-wise Maker Watchlist's annual calculation (a maker's registrations
+    in a fuel group / *all* makers' registrations in that fuel group,
+    within one segment). Do NOT confuse with mom_group_share, which shares
+    against the matched ROWS' own TOTAL column (a maker's fuel *mix*, not
+    its share of the fuel's total market) -- that denominator is wrong here.
+    """
+    if df.empty:
+        return None
+
+    def share_for(yr: str, mo: str):
+        snap = df[(df["year"].astype(str) == str(yr)) & (df["month"] == mo)]
+        if exclude_matcher is not None:
+            snap = snap[~snap["row_label"].apply(exclude_matcher)]
+        total_market = snap.loc[snap["col_label"].apply(col_matcher), "value"].sum()
+        matched_rows = snap[snap["row_label"].apply(row_matcher)]
+        value = matched_rows.loc[matched_rows["col_label"].apply(col_matcher), "value"].sum()
+        share = (value / total_market * 100) if total_market else None
+        return value, total_market, share
+
+    cur_year, cur_month = current
+    prior_year, prior_mo = prior
+    value, total_market, share_pct = share_for(cur_year, cur_month)
+    if not total_market:
+        return None
+    _, _, prior_share_pct = share_for(prior_year, prior_mo)
+
+    mom_pts = (
+        share_pct - prior_share_pct
+        if share_pct is not None and prior_share_pct is not None
+        else None
+    )
+    return {
+        "year": int(cur_year),
+        "month": cur_month,
+        "value": value,
+        "total_market": total_market,
+        "share_pct": share_pct,
+        "prior_year": int(prior_year),
+        "prior_month": prior_mo,
+        "prior_share_pct": prior_share_pct,
+        "mom_pts": mom_pts,
+    }
