@@ -152,10 +152,17 @@ with st.sidebar:
 available = storage.available_reports()
 
 if available.empty:
-    st.info(
-        "No data yet. Use **Fetch now** in the sidebar, or run "
-        "`python fetch_data.py` from a terminal, to pull data first."
-    )
+    if IS_DEPLOYED:
+        st.info(
+            "No data yet. Run `python fetch_data.py` locally, then upload "
+            "the resulting **data/vahan.db** using the **Load data "
+            "snapshot** uploader in the sidebar."
+        )
+    else:
+        st.info(
+            "No data yet. Use **Fetch now** in the sidebar, or run "
+            "`python fetch_data.py` from a terminal, to pull data first."
+        )
     st.stop()
 
 st.subheader("Segment")
