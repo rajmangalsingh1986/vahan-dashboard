@@ -675,6 +675,21 @@ def render_scope(scope_label: str, scope: str, state_code: str) -> None:
     # Overview) this can't exclude tractors from the LMV totals.
     # -----------------------------------------------------------------
     dealer_map = dealer_mapping.load_dealer_mapping() if state_code == "UP" else None
+    if dealer_map is None and state_code == "UP":
+        # Same "lost on container restart" issue as data/vahan.db (see the
+        # sidebar uploader), but for this second file -- without this
+        # caption, the RTO & Dealership View and District Growth Map
+        # sections just silently don't appear after a redeploy, which reads
+        # as "the map is gone" rather than "re-upload the CSV in the
+        # sidebar."
+        st.markdown("**RTO & Dealership View / District Growth Map**")
+        st.caption(
+            "Uttar Pradesh dealer mapping not loaded -- upload "
+            "data/up_rto_dealer_mapping.csv in the sidebar (\"Load data "
+            "snapshot\" -> \"Uttar Pradesh dealer mapping\") to show this "
+            "section. Lost on container restart just like data/vahan.db, "
+            "so this needs a separate re-upload after every redeploy."
+        )
     if dealer_map is not None:
         rto_seg_df = storage.load_records(
             scope=scope, state_code=state_code, y_axis="Rto", x_axis="Vehicle Category",
