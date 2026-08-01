@@ -121,11 +121,18 @@ with st.sidebar:
         )
     else:
         st.caption("Restore a previously saved data/vahan.db snapshot.")
+    # file_uploader's value persists across reruns (it's session state), so
+    # without this guard "if uploaded is not None: ...; st.rerun()" would
+    # re-fire forever -- every rerun sees the same non-None uploaded file
+    # and reruns again, never letting the page settle. Track the specific
+    # upload we've already processed (Streamlit gives each UploadedFile a
+    # stable file_id) and only act on a genuinely new one.
     uploaded_db = st.file_uploader("data/vahan.db", type=["db"], key="db_uploader")
-    if uploaded_db is not None:
+    if uploaded_db is not None and st.session_state.get("_db_upload_id") != uploaded_db.file_id:
         os.makedirs(os.path.dirname(config.DB_PATH), exist_ok=True)
         with open(config.DB_PATH, "wb") as f:
             f.write(uploaded_db.getbuffer())
+        st.session_state["_db_upload_id"] = uploaded_db.file_id
         st.success("Snapshot loaded.")
         st.rerun()
 
@@ -139,10 +146,11 @@ with st.sidebar:
         uploaded_map = st.file_uploader(
             "data/up_rto_dealer_mapping.csv", type=["csv"], key="dealer_map_uploader",
         )
-        if uploaded_map is not None:
+        if uploaded_map is not None and st.session_state.get("_dealer_map_upload_id") != uploaded_map.file_id:
             os.makedirs(os.path.dirname(config.UP_DEALER_MAPPING_PATH), exist_ok=True)
             with open(config.UP_DEALER_MAPPING_PATH, "wb") as f:
                 f.write(uploaded_map.getbuffer())
+            st.session_state["_dealer_map_upload_id"] = uploaded_map.file_id
             st.success("Dealer mapping loaded.")
             st.rerun()
 
