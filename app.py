@@ -598,7 +598,41 @@ def render_scope(scope_label: str, scope: str, state_code: str) -> None:
             aspect="auto", labels=dict(color="Market share %"),
             title=f"{seg_name}: market share % by maker x fuel group ({ytd_label(mf_latest_year)})",
         )
-        fig.update_layout(height=max(320, 28 * len(heatmap_df) + 100))
+        # On a narrow (mobile) viewport there isn't room for all 7 fuel
+        # labels -- Plotly's default auto-thinning then silently hides every
+        # other x-axis label, which looks like columns went missing (they're
+        # still there, just unlabeled). tickmode="array" with an explicit
+        # tickvals/ticktext for every column forces all 7 to render
+        # regardless of available width (rotated via tickangle so they don't
+        # overlap). A horizontal colorbar was tried as an alternative fix but
+        # reliably crashed Plotly's internal axis-scaling step at narrow
+        # widths ("Something went wrong with axis scaling"), rendering the
+        # whole chart as 0x0 -- silently worse than the label-thinning it was
+        # meant to fix. Keeping the default (vertical, right-side) colorbar
+        # sidesteps that bug entirely.
+        # Explicit margins, not automargin -- automargin didn't reliably
+        # widen the left margin for the maker-name (y-axis) labels in
+        # testing, silently clipping them off-screen. 110px on the left
+        # comfortably fits the longest watchlist maker name at this font
+        # size; adjust here if a much longer maker name is ever added.
+        fig.update_layout(
+            height=max(320, 28 * len(heatmap_df) + 140),
+            margin=dict(l=110, r=50, t=90, b=110),
+        )
+        fig.update_xaxes(
+            tickangle=90, tickfont=dict(size=10),
+            tickmode="array",
+            tickvals=list(range(len(heatmap_df.columns))),
+            ticktext=list(heatmap_df.columns),
+        )
+        # Only the x-axis gets a tickfont override -- doing the same on the
+        # y-axis (a reversed-order category axis here) reliably crashes
+        # Plotly's internal axis-scaling step ("Something went wrong with
+        # axis scaling"), which silently renders the whole chart as 0x0
+        # instead of throwing where anyone would see it. Confirmed by
+        # bisecting each update_layout/update_xaxes/update_yaxes call in
+        # isolation. Default y tick font is legible enough given the 110px
+        # left margin already reserved for maker names.
         container.plotly_chart(fig, width="stretch", key=f"{scope_label}_{seg_name}_fuel_maker_heatmap")
 
         with container.expander("Exact numbers (registrations + share per fuel group)"):
