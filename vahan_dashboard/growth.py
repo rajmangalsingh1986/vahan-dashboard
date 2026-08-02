@@ -454,7 +454,7 @@ def mom_maker_group_share(
     }
 
 
-def segment_month_table(df: pd.DataFrame, maker_matcher) -> pd.DataFrame:
+def segment_month_table(df: pd.DataFrame, maker_matcher, exclude_matcher=None) -> pd.DataFrame:
     """One comprehensive Jan-Dec + Total table: TIV (every maker's volume),
     a matched maker's volume, and Market Share % for both years present in
     df side by side, plus MoM and YoY growth (volume % and market-share
@@ -467,6 +467,15 @@ def segment_month_table(df: pd.DataFrame, maker_matcher) -> pd.DataFrame:
     both already present as columns in the SAME row for a given calendar
     month, which is what makes YoY a same-row comparison needing no lookup
     at all (just latest year's value vs prior year's, right there).
+
+    If exclude_matcher is given (e.g. growth.keyword_matcher(config.TRACTOR_EXCLUDE_KEYWORDS)),
+    matching rows are dropped before computing anything -- from BOTH the
+    TIV denominator and the M&M numerator, same convention as
+    annual_segment_share/dealership_maker_rollup elsewhere in this
+    dashboard. Farm-equipment/tractor entities show up even under the LMV
+    (Personal) vehicle-category filter, which otherwise inflates TIV with
+    volume that isn't really part of the passenger/commercial market this
+    table is meant to represent.
 
     MoM instead compares each month against the row above it (the
     preceding calendar month) -- except January, which wraps to the
@@ -483,6 +492,8 @@ def segment_month_table(df: pd.DataFrame, maker_matcher) -> pd.DataFrame:
     """
     if df.empty:
         return pd.DataFrame()
+    if exclude_matcher is not None:
+        df = df[~df["row_label"].apply(exclude_matcher)]
     years_present = sorted(df["year"].astype(int).unique())
     if len(years_present) < 2:
         return pd.DataFrame()

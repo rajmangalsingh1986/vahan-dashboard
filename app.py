@@ -174,6 +174,7 @@ if available.empty:
     st.stop()
 
 mm_matcher = growth.exact_matcher("MAHINDRA & MAHINDRA LIMITED")
+tractor_matcher = growth.keyword_matcher(config.TRACTOR_EXCLUDE_KEYWORDS)
 
 
 def _periods_from_tagged_months(df: pd.DataFrame) -> tuple:
@@ -287,7 +288,7 @@ if month_df.empty:
     else:
         st.info(f"No data for {scope_label} / {segment_choice} yet. Fetch it from the sidebar.")
 else:
-    month_table = growth.segment_month_table(month_df, mm_matcher)
+    month_table = growth.segment_month_table(month_df, mm_matcher, exclude_matcher=tractor_matcher)
     if month_table.empty:
         st.caption("Not enough data (need two years fetched) to build this table yet.")
     else:
@@ -316,11 +317,14 @@ else:
             f"TIV = every maker's registrations that month within the "
             f"{segment_choice} segment"
             + ("" if fuel_choice == "All" else f" and {fuel_choice} fuel group")
-            + " (tractor/farm-equipment entities included -- no exclusion "
-            "here, this is meant to represent the whole market). M&M = "
-            "Mahindra & Mahindra Limited's registrations only (tractor-"
-            "division entities excluded, exact-matched on the passenger/"
-            "commercial entity name). Market Share = M&M / TIV. MoM "
+            + " (tractor/farm-equipment entities excluded from both TIV and "
+            "M&M -- config.TRACTOR_EXCLUDE_KEYWORDS -- since those show up "
+            "even under the Personal/LMV vehicle-category filter and aren't "
+            "really part of the passenger/commercial market this table "
+            "represents). M&M = Mahindra & Mahindra Limited's registrations "
+            "only (its tractor-division entities excluded the same way, "
+            "exact-matched on the passenger/commercial entity name). Market "
+            "Share = M&M / TIV. MoM "
             "compares each month against the one before it (December of "
             f"{prior_yr} for January); YoY compares the same calendar month "
             f"a year apart. The Total row is a year-to-date sum for "
