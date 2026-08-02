@@ -103,6 +103,15 @@ def dealership_maker_rollup(
     def snapshot(period: tuple[str, str]):
         yr, mo = period
         snap = df[(df["year"].astype(str) == str(yr)) & (df["month"] == mo)]
+        if snap.empty:
+            # A genuinely empty snap (e.g. this (year, month) was never
+            # fetched for this RTO/segment) isn't just "0 rows" here --
+            # snap[snap["row_label"].apply(...)] on an already-empty frame
+            # collapses to 0 COLUMNS in this pandas version, and
+            # .groupby("dealership") on that raises KeyError rather than
+            # returning an empty result. Short-circuit before that happens.
+            empty = pd.Series(dtype="float64")
+            return empty, empty, pd.Series(dtype="int64")
         total = snap.groupby("dealership")["value"].sum()
         maker = snap[snap["row_label"].apply(maker_matcher)].groupby("dealership")["value"].sum()
         rtos = snap.groupby("dealership")["rto"].nunique()
@@ -129,6 +138,80 @@ def dealership_maker_rollup(
         rows.append({
             "Dealership": dealership,
             "RTOs": int(cur_rtos.get(dealership, 0)),
+            "Total Volume": total,
+            "Maker Volume": maker_val,
+            "Maker MoM %": ((maker_val - p_maker) / p_maker * 100) if p_maker else None,
+            "Maker YoY %": ((maker_val - y_maker) / y_maker * 100) if y_maker else None,
+            "Market share %": round(share, 2) if share is not None else None,
+            "Share MoM (pts)": (
+                round(share - p_share, 2) if share is not None and p_share is not None else None
+            ),
+            "Share YoY (pts)": (
+                round(share - y_share, 2) if share is not None and y_share is not None else None
+            ),
+        })
+    return pd.DataFrame(rows)
+
+
+def rto_level_rollup(
+    rto_maker_df: pd.DataFrame, mapping: pd.DataFrame,
+    maker_matcher, col_code: str,
+    current: tuple[str, str], prior: tuple[str, str], yoy: tuple[str, str],
+    sub_state: str | None = None,
+) -> pd.DataFrame:
+    """Like dealership_maker_rollup, but one row per RTO instead of
+    aggregated up to dealership level -- the "by RTO" row-granularity
+    option for the redesigned RTO/Dealership table (dealership_maker_rollup
+    remains the "by Dealership" option, same underlying snapshots). Same
+    three-snapshot mechanism, same metrics, plus a "Matching Dealership"
+    column showing which dealership that RTO maps to (or "(no dealership
+    assigned)"/"(unmapped)", same convention as everywhere else here).
+
+    Returns one row per RTO: RTO, Matching Dealership, Total Volume, Maker
+    Volume, Maker MoM/YoY % (volume growth), Market share % (Maker Volume /
+    Total Volume, within that RTO only), and Share MoM/YoY (pts).
+    """
+    df = rto_maker_df[rto_maker_df["col_label"].str.upper() == col_code]
+    df = apply_dealer_mapping_by_rto_col(df, mapping)
+    if sub_state:
+        df = df[df["sub_state"] == sub_state]
+
+    def snapshot(period: tuple[str, str]):
+        yr, mo = period
+        snap = df[(df["year"].astype(str) == str(yr)) & (df["month"] == mo)]
+        if snap.empty:
+            # See dealership_maker_rollup's identical guard -- an already-
+            # empty snap collapses to 0 columns once filtered again by
+            # row_label, and .groupby("rto") on that raises KeyError
+            # instead of returning an empty result.
+            empty = pd.Series(dtype="float64")
+            return empty, empty
+        total = snap.groupby("rto")["value"].sum()
+        maker = snap[snap["row_label"].apply(maker_matcher)].groupby("rto")["value"].sum()
+        return total, maker
+
+    cur_total, cur_maker = snapshot(current)
+    prior_total, prior_maker = snapshot(prior)
+    yoy_total, yoy_maker = snapshot(yoy)
+    dealership_by_rto = df.drop_duplicates("rto").set_index("rto")["dealership"]
+
+    rows = []
+    for rto in cur_total.index:
+        total = cur_total.get(rto, 0)
+        maker_val = cur_maker.get(rto, 0)
+        share = (maker_val / total * 100) if total else None
+
+        p_maker = prior_maker.get(rto, 0)
+        p_total = prior_total.get(rto, 0)
+        p_share = (p_maker / p_total * 100) if p_total else None
+
+        y_maker = yoy_maker.get(rto, 0)
+        y_total = yoy_total.get(rto, 0)
+        y_share = (y_maker / y_total * 100) if y_total else None
+
+        rows.append({
+            "RTO": rto,
+            "Matching Dealership": dealership_by_rto.get(rto, "(unmapped)"),
             "Total Volume": total,
             "Maker Volume": maker_val,
             "Maker MoM %": ((maker_val - p_maker) / p_maker * 100) if p_maker else None,

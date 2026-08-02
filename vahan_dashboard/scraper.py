@@ -58,6 +58,11 @@ class ReportRequest:
     # own total for the same RTO/month. None means all RTOs (the previous
     # default behavior).
     rto_filter: str | None = None
+    # Optional Fuel checkbox filter -- a key of config.FUEL_GROUPS (e.g.
+    # "Petrol"), applied via the separate Fuel checkbox panel (see
+    # scraper.set_fuel_filter), analogous to vehicle_category but for fuel
+    # groups instead of LMV/LGV. None means no filter (all fuels).
+    fuel_filter: str | None = None
 
 
 class VahanScraper:
@@ -171,10 +176,11 @@ class VahanScraper:
     def set_vehicle_category_filter(self, codes: list[str]) -> None:
         """Check exactly the given Vehicle Category checkboxes (e.g. ["LMV"])
         -- unchecking every other one -- and click that panel's own Refresh
-        button (j_idt78, separate from the Y-Axis/X-Axis refresh_button).
-        This narrows whatever report is currently displayed (e.g. Maker x
-        Fuel) to just those vehicle categories; an empty list clears the
-        filter back to "all categories". Confirmed live: this is a genuine
+        button (config.SELECTORS["vehicle_category_refresh_button"], separate
+        from the Y-Axis/X-Axis refresh_button). This narrows whatever report
+        is currently displayed (e.g. Maker x Fuel) to just those vehicle
+        categories; an empty list clears the filter back to "all
+        categories". Confirmed live: this is a genuine
         server-side filter, not just a client-side display toggle -- makers
         with zero volume in the checked categories drop out of the result
         entirely.
@@ -184,7 +190,7 @@ class VahanScraper:
             lambda r: "reportview.xhtml" in r.url and r.request.method == "POST"
         ):
             self._page.evaluate(
-                """(desired) => {
+                """([desired, refreshSelector]) => {
                     document.querySelectorAll('input[name="VhCatg"]').forEach(cb => {
                         const want = desired.includes(cb.value);
                         if (cb.checked !== want) {
@@ -192,9 +198,55 @@ class VahanScraper:
                             cb.dispatchEvent(new Event('change', { bubbles: true }));
                         }
                     });
-                    document.getElementById('j_idt78').click();
+                    document.querySelector(refreshSelector).click();
                 }""",
-                list(desired),
+                [list(desired), config.SELECTORS["vehicle_category_refresh_button"]],
+            )
+        self._page.wait_for_timeout(500)
+
+    def list_fuel_filter_options(self) -> list[dict]:
+        """Read the Fuel checkbox panel's raw label -> checkbox value pairs
+        (e.g. {"label": "PETROL", "value": "1"}) -- diagnostic/documentation
+        helper for set_fuel_filter, which resolves labels itself and doesn't
+        need this called first.
+        """
+        return self._page.eval_on_selector_all(
+            config.SELECTORS["fuel_checkbox"],
+            "els => els.map(el => { "
+            "const label = document.querySelector(`label[for=\"${el.id}\"]`); "
+            "return {value: el.value, label: label ? label.textContent.trim() : ''}; "
+            "})",
+        )
+
+    def set_fuel_filter(self, labels: list[str]) -> None:
+        """Check exactly the Fuel checkboxes matching the given raw labels
+        (e.g. config.FUEL_GROUPS["Petrol"] = ["PETROL", "PETROL(E20)"]) --
+        unchecking every other one -- and click the Fuel panel's own Refresh
+        button (config.SELECTORS["fuel_refresh_button"] -- shared with the
+        Vehicle Class checkbox group, but leaving Vehicle Class alone here
+        doesn't touch its checked state; separate from both the Y-Axis/
+        X-Axis refresh_button and the Vehicle Category one). An empty list
+        clears the filter back to "all fuels". Same server-side-filter
+        mechanism as set_vehicle_category_filter, confirmed live.
+        """
+        wanted = {label.strip().upper() for label in labels}
+        with self._page.expect_response(
+            lambda r: "reportview.xhtml" in r.url and r.request.method == "POST"
+        ):
+            self._page.evaluate(
+                """([wanted, refreshSelector]) => {
+                    document.querySelectorAll('input[name="fuel"]').forEach(cb => {
+                        const labelEl = document.querySelector(`label[for="${cb.id}"]`);
+                        const text = labelEl ? labelEl.textContent.trim().toUpperCase() : '';
+                        const want = wanted.includes(text);
+                        if (cb.checked !== want) {
+                            cb.checked = want;
+                            cb.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                    });
+                    document.querySelector(refreshSelector).click();
+                }""",
+                [list(wanted), config.SELECTORS["fuel_refresh_button"]],
             )
         self._page.wait_for_timeout(500)
 
@@ -377,7 +429,13 @@ class VahanScraper:
             self.set_month_drilldown(req.year, req.month)
         if req.vehicle_category:
             self.set_vehicle_category_filter([req.vehicle_category])
+        if req.fuel_filter:
+            self.set_fuel_filter(config.FUEL_GROUPS[req.fuel_filter])
         df = self.parse_all_pages()
+        if req.fuel_filter:
+            # Reset immediately so this filter never leaks into the next,
+            # unrelated fetch() call on this same page/session.
+            self.set_fuel_filter([])
         if req.vehicle_category:
             # Reset immediately so this filter never leaks into the next,
             # unrelated fetch() call on this same page/session.
@@ -398,6 +456,7 @@ class VahanScraper:
         df["year_type"] = req.year_type
         df["year"] = req.year
         df["vehicle_category"] = req.vehicle_category or ""
+        df["fuel_filter"] = req.fuel_filter or ""
         df["month"] = (
             config.MONTH_ORDER[int(req.month) - 1] if req.month else ""
         )

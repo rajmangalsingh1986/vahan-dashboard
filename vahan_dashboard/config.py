@@ -2,10 +2,18 @@
 
 These element ids/values were captured by inspecting the live page at
 https://vahan.parivahan.gov.in/vahan4dashboard/vahan/view/reportview.xhtml
-on 2026-07-31. PrimeFaces auto-generates ids like ``j_idt41`` from the page
-template, so if the government site is redeployed with a changed layout
-these may need to be re-captured (open the page, open devtools, inspect the
-relevant <select> elements).
+on 2026-08-02 (re-captured after a fetch failed with "Failed to find element
+matching selector #j_idt30_input" -- the site's PrimeFaces auto-generated ids
+had shifted since the previous 2026-07-31 capture, e.g. j_idt30 -> j_idt27,
+j_idt41 -> j_idt36, j_idt72/78/86 -> j_idt66/71/79). PrimeFaces auto-generates
+ids like ``j_idt41`` from the page template for any component WITHOUT an
+explicit id in the template, so these can silently shift whenever the
+government site's page layout changes at all (even unrelated to this form) --
+if a fetch ever fails with "Failed to find element matching selector
+#j_idtNN...", re-capture ALL j_idt-prefixed entries below by opening the
+page, opening devtools, and re-inspecting the relevant <select>/<button>
+elements (selectors using semantic ids like ``yaxisVar_input`` or
+``selectedRto_input`` are stable and don't need re-capturing).
 """
 
 BASE_URL = "https://vahan.parivahan.gov.in/vahan4dashboard/vahan/view/reportview.xhtml"
@@ -15,27 +23,44 @@ BASE_URL = "https://vahan.parivahan.gov.in/vahan4dashboard/vahan/view/reportview
 # event (or Playwright's select_option, which does the same) triggers the
 # same AJAX partial-postback the UI itself uses.
 SELECTORS = {
-    "unit": "#j_idt30_input",           # In Thousand / Lakh / Crore / Actual Value
-    "state": "#j_idt41_input",          # State filter
+    "unit": "#j_idt27_input",           # In Thousand / Lakh / Crore / Actual Value
+    "state": "#j_idt36_input",          # State filter
     "rto": "#selectedRto_input",        # RTO filter, options repopulate after state changes
     "y_axis": "#yaxisVar_input",
     "x_axis": "#xaxisVar_input",
     "year_type": "#selectedYearType_input",
     "year": "#selectedYear_input",
-    # NOTE: there are 3 "Refresh" buttons on this page (j_idt72/j_idt78/j_idt86).
-    # j_idt72 lives in the same "reportDsBg" container as yaxisVar/xaxisVar and
-    # applies THOSE dropdowns. j_idt78/j_idt86 belong to a separate
-    # "filterLayout" panel with two checkbox groups -- Vehicle Category
-    # (j_idt78) and Norms (j_idt86) -- that apply as an ADDITIONAL filter on
-    # top of whatever Y/X axes are selected, e.g. Y=Maker, X=Fuel, Vehicle
-    # Category checkbox=LIGHT MOTOR VEHICLE narrows the Maker x Fuel table to
-    # just LMV registrations. Confirmed live: checking LMV and refreshing
-    # drops every maker with zero LMV volume from the result set. This is
-    # the mechanism used to get a true segment-scoped Maker x Fuel breakdown
-    # (see jobs.SEGMENT_MAKER_FUEL_JOBS / scraper.set_vehicle_category_filter).
-    "refresh_button": "#j_idt72",
+    # NOTE: there are 3 "Refresh" buttons on this page (j_idt66/j_idt71/j_idt79).
+    # j_idt66 lives in the same "reportDsBg" container as yaxisVar/xaxisVar and
+    # applies THOSE dropdowns. j_idt71/j_idt79 belong to a separate
+    # collapsible "filterLayout" sidebar (toggled open via
+    # .ui-layout-toggler-west) holding FOUR checkbox groups stacked
+    # top-to-bottom: Vehicle Category (name="VhCatg") and Norms
+    # (name="norms") share j_idt71; Fuel (name="fuel") and Vehicle Class
+    # (name="VhClass") share j_idt79 -- confirmed by each checkbox group's
+    # on-screen vertical position relative to the two buttons, not by name
+    # (the pairing is NOT one-to-one per group; ignore the button ids'
+    # numeric order and re-verify by position if this ever needs
+    # re-capturing). These apply as an ADDITIONAL filter on top of whatever
+    # Y/X axes are selected, e.g. Y=Maker, X=Fuel, Vehicle Category
+    # checkbox=LIGHT MOTOR VEHICLE narrows the Maker x Fuel table to just
+    # LMV registrations. Confirmed live: checking LMV and refreshing drops
+    # every maker with zero LMV volume from the result set. This is the
+    # mechanism used to get a true segment-scoped Maker x Fuel breakdown
+    # (see jobs.SEGMENT_MAKER_FUEL_JOBS / scraper.set_vehicle_category_filter)
+    # and, via the Fuel group + j_idt79, a fuel-scoped Maker x Month Wise
+    # breakdown (see scraper.set_fuel_filter).
+    "refresh_button": "#j_idt66",
     "vehicle_category_checkbox": "input[name='VhCatg'][value='{code}']",
-    "vehicle_category_refresh_button": "#j_idt78",
+    "vehicle_category_refresh_button": "#j_idt71",
+    # Fuel checkbox values are opaque numeric codes (not the raw label
+    # itself, unlike VhCatg's LMV/LGV/etc) -- set_fuel_filter resolves
+    # config.FUEL_GROUPS' raw label lists to checkbox values by reading
+    # each checkbox's associated <label> text at runtime instead of
+    # hardcoding a label->value map here, so it doesn't drift if Vahan ever
+    # renumbers these too.
+    "fuel_checkbox": "input[name='fuel']",
+    "fuel_refresh_button": "#j_idt79",
     # A third, independent control: next to the report title on any annual
     # (Calendar Year) 2-D pivot there's a drill-down select offering the
     # bare year (full-year/YTD total) plus one option per month that has

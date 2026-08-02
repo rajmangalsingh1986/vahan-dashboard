@@ -452,3 +452,114 @@ def mom_maker_group_share(
         "prior_share_pct": prior_share_pct,
         "mom_pts": mom_pts,
     }
+
+
+def segment_month_table(df: pd.DataFrame, maker_matcher) -> pd.DataFrame:
+    """One comprehensive Jan-Dec + Total table: TIV (every maker's volume),
+    a matched maker's volume, and Market Share % for both years present in
+    df side by side, plus MoM and YoY growth (volume % and market-share
+    pts) -- the redesigned dashboard's single monthly table, replacing the
+    old separate Segment Overview cards + trend line charts.
+
+    df must be a segment(+optionally fuel)-scoped Maker x Month Wise frame
+    (see jobs.SEGMENT_MAKER_MONTH_JOBS / fetch_fuel_scoped_month_data) with
+    exactly two years of data -- the requested year and the one before it,
+    both already present as columns in the SAME row for a given calendar
+    month, which is what makes YoY a same-row comparison needing no lookup
+    at all (just latest year's value vs prior year's, right there).
+
+    MoM instead compares each month against the row above it (the
+    preceding calendar month) -- except January, which wraps to the
+    DECEMBER row's *prior-year* column (year-over-year data laid out side
+    by side in this same table, not a separate lookup), same wraparound as
+    prior_month(). The Total row gets YoY (full year vs full year) but no
+    MoM -- "the month before the total" isn't a meaningful concept.
+
+    Returns columns: Month, "{prior_year} TIV", "{prior_year} M&M",
+    "{prior_year} Market Share", "{latest_year} TIV", "{latest_year} M&M",
+    "{latest_year} Market Share", "MoM Vol Growth", "MoM MS Growth",
+    "YoY Vol Growth", "YoY MS Growth". Empty DataFrame if df doesn't have
+    both years.
+    """
+    if df.empty:
+        return pd.DataFrame()
+    years_present = sorted(df["year"].astype(int).unique())
+    if len(years_present) < 2:
+        return pd.DataFrame()
+    prior_yr, latest_yr = years_present[-2], years_present[-1]
+
+    tiv_by_year = market_totals(df)
+    mm_by_year = month_wise_totals(df, maker_matcher)
+
+    def get(series: dict, yr: int, mo: str) -> float | None:
+        return series.get(str(yr), {}).get(mo)
+
+    # month_wise_totals/market_totals deliberately drop Vahan's own "TOTAL"
+    # column (see month_wise_totals' docstring), so the Total row here is
+    # built by summing whatever months are actually present instead --
+    # mathematically the same number, and it naturally comes out as a
+    # partial-year (YTD) sum for the still-in-progress latest year rather
+    # than needing a separate fetch.
+    def year_total(series: dict, yr: int) -> float | None:
+        months = series.get(str(yr), {})
+        return sum(months.values()) if months else None
+
+    rows = []
+    for mo in config.MONTH_ORDER:
+        row = {"Month": mo.title()}
+        for yr in (prior_yr, latest_yr):
+            tiv = get(tiv_by_year, yr, mo)
+            mm = get(mm_by_year, yr, mo)
+            share = (mm / tiv * 100) if tiv else None
+            row[f"{yr} TIV"] = tiv
+            row[f"{yr} M&M"] = mm
+            row[f"{yr} Market Share"] = round(share, 2) if share is not None else None
+        rows.append(row)
+
+    total_row = {"Month": "Total"}
+    for yr in (prior_yr, latest_yr):
+        tiv = year_total(tiv_by_year, yr)
+        mm = year_total(mm_by_year, yr)
+        share = (mm / tiv * 100) if tiv else None
+        total_row[f"{yr} TIV"] = tiv
+        total_row[f"{yr} M&M"] = mm
+        total_row[f"{yr} Market Share"] = round(share, 2) if share is not None else None
+    rows.append(total_row)
+
+    table = pd.DataFrame(rows)
+
+    def pct(cur, prev):
+        return (cur - prev) / prev * 100 if prev else None
+
+    def pts(cur, prev):
+        return cur - prev if cur is not None and prev is not None else None
+
+    table["YoY Vol Growth"] = table.apply(
+        lambda r: pct(r[f"{latest_yr} TIV"], r[f"{prior_yr} TIV"]), axis=1,
+    )
+    table["YoY MS Growth"] = table.apply(
+        lambda r: pts(r[f"{latest_yr} Market Share"], r[f"{prior_yr} Market Share"]),
+        axis=1,
+    )
+
+    mom_vol: list[float | None] = []
+    mom_ms: list[float | None] = []
+    for i in range(len(config.MONTH_ORDER)):
+        cur_tiv = table.loc[i, f"{latest_yr} TIV"]
+        cur_ms = table.loc[i, f"{latest_yr} Market Share"]
+        if i == 0:
+            prev_tiv = table.loc[11, f"{prior_yr} TIV"]
+            prev_ms = table.loc[11, f"{prior_yr} Market Share"]
+        else:
+            prev_tiv = table.loc[i - 1, f"{latest_yr} TIV"]
+            prev_ms = table.loc[i - 1, f"{latest_yr} Market Share"]
+        mom_vol.append(pct(cur_tiv, prev_tiv))
+        mom_ms.append(pts(cur_ms, prev_ms))
+    table["MoM Vol Growth"] = mom_vol + [None]  # no MoM for the Total row
+    table["MoM MS Growth"] = mom_ms + [None]
+
+    return table[
+        ["Month", f"{prior_yr} TIV", f"{prior_yr} M&M", f"{prior_yr} Market Share",
+         f"{latest_yr} TIV", f"{latest_yr} M&M", f"{latest_yr} Market Share",
+         "MoM Vol Growth", "MoM MS Growth", "YoY Vol Growth", "YoY MS Growth"]
+    ]

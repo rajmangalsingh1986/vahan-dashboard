@@ -39,20 +39,91 @@ year before it**, so growth can be computed (see below). Other jobs
 (annual Fuel/Vehicle Category breakdowns) are fetched for the requested
 year only.
 
-Beyond the Y-Axis/X-Axis dropdowns, the page also has a separate **Vehicle
-Category checkbox panel** (with its own Refresh button) that narrows
-whatever 2-D pivot is currently shown to just the checked categories --
-confirmed live: checking "LIGHT MOTOR VEHICLE" while viewing Maker x Fuel
-drops every maker with zero LMV volume from the result. `jobs.SEGMENT_MAKER_FUEL_JOBS`
-uses this (`scraper.set_vehicle_category_filter`) to fetch a genuinely
-segment-scoped Maker x Fuel breakdown (LMV only / LGV only), which the
-Fuel-wise Maker Watchlist below uses instead of an all-vehicle-types total.
+Beyond the Y-Axis/X-Axis dropdowns, the page also has a collapsible
+**filter sidebar** (toggled via `.ui-layout-toggler-west`, hidden by
+default -- `scraper._select`'s raw JS `evaluate`/`querySelector().click()`
+approach works on it regardless of that CSS visibility state) holding FOUR
+checkbox groups stacked top to bottom, each narrowing whatever 2-D pivot
+is currently shown to just the checked values: **Vehicle Category**
+(`VhCatg`) and **Norms** share one Refresh button
+(`config.SELECTORS["vehicle_category_refresh_button"]`); **Fuel** (`fuel`)
+and **Vehicle Class** share a second
+(`config.SELECTORS["fuel_refresh_button"]`) -- confirmed by each group's
+on-screen vertical position relative to the two buttons, not by name or
+id order; re-verify by position if this ever needs re-capturing.
+Confirmed live: checking "LIGHT MOTOR VEHICLE" while viewing Maker x Fuel
+drops every maker with zero LMV volume from the result, and the two
+filters compose (LMV + Petrol together return fewer registrations than
+either alone, with no leakage into later unrelated fetches).
+`jobs.SEGMENT_MAKER_FUEL_JOBS` uses the Vehicle Category checkbox
+(`scraper.set_vehicle_category_filter`) to fetch a genuinely segment-scoped
+Maker x Fuel breakdown (LMV only / LGV only); `jobs.fetch_fuel_scoped_month_data`
+uses the Fuel checkbox (`scraper.set_fuel_filter`, `config.FUEL_GROUPS`'
+raw label lists resolved to the Fuel panel's opaque numeric checkbox
+values at runtime) to fetch a Fuel-and-Segment-scoped Maker x Month Wise
+breakdown for the redesigned monthly table's Fuel selector.
 
 Each pivot's rows are stored in SQLite (`data/vahan.db`) tagged with scope,
-state, axes and year, so the dashboard can look up/re-pivot any combination
-that's been fetched.
+state, axes, year, vehicle_category, month, rto, and fuel_filter, so the
+dashboard can look up/re-pivot any combination that's been fetched without
+colliding with any other tagged variant.
+
+## Dashboard layout
+
+The dashboard was redesigned (from an earlier version that stacked every
+scope and a dozen sections on one long page) around two comprehensive
+tables plus the district map, one Segment/Scope/Fuel choice at a time
+instead of showing every combination simultaneously:
+
+- **Segment** (Personal or Commercial, `config.SEGMENTS` -- no "All"
+  option anymore, since the redesigned tables show one TIV/M&M/Market
+  Share series, not several side by side), **Scope** (All India, or
+  State -- a dropdown built from `config.PINNED_SCOPES`, currently just
+  Uttar Pradesh, the only state with RTO/dealership data), and **Fuel**
+  (All, or one `config.FUEL_GROUPS` key) sit at the top and drive
+  everything below.
+- **Monthly table**: one row per calendar month (Jan-Dec) plus a Total
+  (year-to-date) row, with the two most recent years' TIV (every maker's
+  registrations within the selected Segment/Fuel), M&M (Mahindra & Mahindra
+  Limited's registrations, tractor-division entities excluded), and Market
+  Share side by side, plus MoM and YoY growth for both volume and share
+  (`growth.segment_month_table`). This replaced the old Segment Overview
+  metric cards, the separate Personal/Commercial trend line charts, the
+  Maker Watchlist tables, the Fuel Overview table, and the Fuel-wise Maker
+  Watchlist heatmap -- all of that is now one table. Fuel = "All" comes
+  from the regular fetch (`jobs.SEGMENT_MAKER_MONTH_JOBS`); any other Fuel
+  choice needs the separate, opt-in `jobs.fetch_fuel_scoped_month_data`
+  fetch first (fetching every fuel group up front would add ~28 fetches
+  per scope to every regular refresh) -- the dashboard shows a plain "not
+  fetched yet" message otherwise.
+- **RTO & Dealership View** (Uttar Pradesh only): a **Sub-state** filter, a
+  **Report by** toggle (RTO or Dealership row granularity --
+  `dealer_mapping.rto_level_rollup` / `dealer_mapping.dealership_maker_rollup`),
+  and an entity picker narrow one comprehensive TIV/M&M/Market Share table
+  (current month + MoM + YoY, not a full 12 months -- the per-RTO fetch
+  only ever pulls three month snapshots, see below) to whatever's selected.
+  This replaced the old dealership rollup table, its RTO-level-detail
+  expander, and the separate RTO/Dealership drill-down selectors.
+- **District Growth Map**: unchanged in spirit (YoY choropleth, segment-aware,
+  grey-out for the Sub-state filter), just re-wired to the new layout.
+
+The RTO/Dealership table and district map derive their own "latest
+reported month" from whatever's actually tagged in the per-RTO data
+(`app._periods_from_tagged_months`) rather than reusing the monthly
+table's, because the per-RTO fetch (`jobs.fetch_up_rto_maker_data`, ~230
+fetches) is expensive and only refreshed on demand -- it routinely lags
+the regular monthly data by a month or more, and assuming they're in sync
+caused a real bug (an empty snapshot crashing pandas' groupby) during
+this redesign.
 
 ## Segments, makers, and growth
+
+Data concepts referenced below (segments, fuel groups, market share
+definitions, tractor exclusion) are still exactly as documented -- only
+the *tables that display them* changed shape (see "Dashboard layout"
+above). Treat mentions of "Maker Watchlist", "Fuel Overview", "Fuel-wise
+Maker Watchlist", or per-segment trend charts as historical/mechanism
+notes, not current UI elements.
 
 - **Segments**: "Personal" = Light Motor Vehicle (LMV), "Commercial" =
   Light Goods Vehicle (LGV), per `config.SEGMENTS`. Vahan represents this

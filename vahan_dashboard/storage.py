@@ -28,13 +28,14 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
     fetched_at TEXT NOT NULL,
     vehicle_category TEXT NOT NULL DEFAULT '',
     month TEXT NOT NULL DEFAULT '',
-    rto TEXT NOT NULL DEFAULT ''
+    rto TEXT NOT NULL DEFAULT '',
+    fuel_filter TEXT NOT NULL DEFAULT ''
 );
 """
 
 _INDEX = f"""
 CREATE INDEX IF NOT EXISTS idx_{TABLE}_lookup
-ON {TABLE} (scope, state_code, y_axis, x_axis, year, vehicle_category, month, rto);
+ON {TABLE} (scope, state_code, y_axis, x_axis, year, vehicle_category, month, rto, fuel_filter);
 """
 
 
@@ -60,6 +61,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             f"ALTER TABLE {TABLE} ADD COLUMN rto TEXT NOT NULL DEFAULT ''"
         )
+    if "fuel_filter" not in cols:
+        conn.execute(
+            f"ALTER TABLE {TABLE} ADD COLUMN fuel_filter TEXT NOT NULL DEFAULT ''"
+        )
 
 
 def init_db() -> None:
@@ -72,13 +77,13 @@ def init_db() -> None:
 def save_records(df: pd.DataFrame) -> int:
     """Append fetched rows, replacing any prior rows for the same
     (scope, state_code, y_axis, x_axis, year_type, year, vehicle_category,
-    month, rto) combination so re-running a job doesn't accumulate
-    duplicates.
+    month, rto, fuel_filter) combination so re-running a job doesn't
+    accumulate duplicates.
     """
     init_db()
     df = df.copy()
     df["fetched_at"] = datetime.now(timezone.utc).isoformat()
-    for col in ("vehicle_category", "month", "rto"):
+    for col in ("vehicle_category", "month", "rto", "fuel_filter"):
         if col not in df.columns:
             df[col] = ""
         df[col] = df[col].fillna("")
@@ -86,13 +91,13 @@ def save_records(df: pd.DataFrame) -> int:
     with _connect() as conn:
         keys = df[
             ["scope", "state_code", "y_axis", "x_axis", "year_type", "year",
-             "vehicle_category", "month", "rto"]
+             "vehicle_category", "month", "rto", "fuel_filter"]
         ].drop_duplicates()
         for _, k in keys.iterrows():
             conn.execute(
                 f"""DELETE FROM {TABLE} WHERE scope=? AND state_code=? AND
                     y_axis=? AND x_axis=? AND year_type=? AND year=? AND
-                    vehicle_category=? AND month=? AND rto=?""",
+                    vehicle_category=? AND month=? AND rto=? AND fuel_filter=?""",
                 tuple(k),
             )
         df.to_sql(TABLE, conn, if_exists="append", index=False)
@@ -108,6 +113,7 @@ def load_records(
     vehicle_category: str | None = None,
     month: str | None = None,
     rto: str | None = None,
+    fuel_filter: str | None = None,
 ) -> pd.DataFrame:
     init_db()
     clauses, params = [], []
@@ -120,6 +126,7 @@ def load_records(
         ("vehicle_category", vehicle_category),
         ("month", month),
         ("rto", rto),
+        ("fuel_filter", fuel_filter),
     ):
         if val is not None:
             clauses.append(f"{col} = ?")

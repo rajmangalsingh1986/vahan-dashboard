@@ -11,6 +11,9 @@ than one flat table:
 - National, maker x segment/fuel annual totals (for the segment/fuel
   filtered maker views, which can't include a month dimension -- see
   app.py): Y=Maker X={Vehicle Category, Fuel} at state=ALL
+- National, segment-scoped maker monthly trend (for the redesigned
+  monthly TIV/M&M/Market-share table): Y=Maker X=Month Wise, filtered to
+  LMV/LGV via the VhCatg checkbox, at state=ALL
 - National, segment x fuel annual totals (so Fuel Overview can be
   filtered by the Personal/Commercial segment selector): Y=Vehicle
   Category X=Fuel at state=ALL
@@ -71,6 +74,20 @@ SEGMENT_MAKER_FUEL_JOBS = [
     {"y_axis": "Maker", "x_axis": "Fuel", "vehicle_category": "LGV"},
 ]
 
+# Maker x Month Wise, filtered to just LMV (Personal) or LGV (Commercial) via
+# the VhCatg checkbox panel -- the baseline data behind the redesigned
+# monthly TIV/M&M/Market-share table (see growth.segment_month_table),
+# "Fuel = All" default. This is distinct from the plain (unfiltered)
+# Maker x Month Wise job below, which mixes every vehicle category together
+# and can't answer "what was M&M's Personal-segment volume in March" on its
+# own. Fuel-specific variants of this same job are NOT fetched here (that
+# would be ~28 more fetches per scope) -- see
+# jobs.fetch_fuel_scoped_month_data for the separate, opt-in fetch.
+SEGMENT_MAKER_MONTH_JOBS = [
+    {"y_axis": "Maker", "x_axis": "Month Wise", "vehicle_category": "LMV"},
+    {"y_axis": "Maker", "x_axis": "Month Wise", "vehicle_category": "LGV"},
+]
+
 ALL_STATE_JOBS = [
     {"y_axis": "State", "x_axis": "Fuel"},
     {"y_axis": "State", "x_axis": "Vehicle Category"},
@@ -80,7 +97,7 @@ ALL_STATE_JOBS = [
     {"y_axis": "Maker", "x_axis": "Vehicle Category"},        # national maker x segment (annual)
     {"y_axis": "Maker", "x_axis": "Fuel"},                    # national maker x fuel (annual)
     {"y_axis": "Vehicle Category", "x_axis": "Fuel"},         # national segment x fuel (annual)
-] + SEGMENT_MAKER_FUEL_JOBS
+] + SEGMENT_MAKER_FUEL_JOBS + SEGMENT_MAKER_MONTH_JOBS
 
 # "Maker" and "Rto" are only ever offered as Y-axis choices on this site,
 # never as X-axis choices, so Rto-wise and Maker-wise breakdowns can't be
@@ -95,7 +112,7 @@ PER_STATE_MAKER_JOBS = [
     {"y_axis": "Maker", "x_axis": "Fuel"},
     {"y_axis": "Maker", "x_axis": "Vehicle Category"},
     {"y_axis": "Maker", "x_axis": "Month Wise"},
-] + SEGMENT_MAKER_FUEL_JOBS
+] + SEGMENT_MAKER_FUEL_JOBS + SEGMENT_MAKER_MONTH_JOBS
 
 PER_STATE_SEGMENT_JOBS = [
     {"y_axis": "Vehicle Category", "x_axis": "Month Wise"},  # per-state segment trend
@@ -185,6 +202,57 @@ def fetch_mom_data(
                 f"{state_code}: {spec['y_axis']} x {spec['x_axis']} "
                 f"(MoM{' ' + spec['vehicle_category'] if spec['vehicle_category'] else ''})"
             )
+    return frames
+
+
+def fetch_fuel_scoped_month_data(
+    scraper: VahanScraper, scope: str, state_code: str, year: str,
+    year_type: str = "calendar", progress_cb=None,
+) -> list[pd.DataFrame]:
+    """Optional, separate fetch (like fetch_up_rto_maker_data below) for
+    Maker x Month Wise scoped to BOTH a segment (LMV/LGV, via the VhCatg
+    checkbox) AND a specific fuel group (via the Fuel checkbox panel --
+    see scraper.set_fuel_filter), for every config.FUEL_GROUPS entry, both
+    years. This is what lets the redesigned monthly table's Fuel selector
+    show anything other than "All" (see SEGMENT_MAKER_MONTH_JOBS for the
+    "All fuels" baseline, which IS part of the regular run_jobs() fetch).
+
+    NOT part of run_jobs()'s regular fetch on purpose: this is 2 segments x
+    len(config.FUEL_GROUPS) fuel groups x 2 years = ~28 extra fetches for
+    this one scope alone, which would meaningfully slow down every regular
+    refresh for a feature most sessions won't touch. Call this directly
+    (see README's Deployment/data-refresh section) only when a
+    fuel-specific monthly view is actually needed for a given scope; until
+    then the dashboard shows a plain "no fuel-filtered data yet" message
+    for any Fuel choice other than "All" (see app.py).
+
+    Tags each fetched frame's rows with vehicle_category=<LMV/LGV> and
+    fuel_filter=<group name> (both handled inside scraper.fetch via
+    ReportRequest) so they never collide with the unfiltered
+    SEGMENT_MAKER_MONTH_JOBS baseline already in storage.
+    """
+    frames = []
+    for segment_code in ("LMV", "LGV"):
+        for fuel_group in config.FUEL_GROUPS:
+            for yr in (year, str(int(year) - 1)):
+                req = ReportRequest(
+                    scope=scope, state_code=state_code,
+                    y_axis="Maker", x_axis="Month Wise",
+                    year_type=year_type, year=yr,
+                    vehicle_category=segment_code, fuel_filter=fuel_group,
+                )
+                try:
+                    frames.append(scraper.fetch(req))
+                except Exception:
+                    logger.exception(
+                        "Failed fetching fuel-scoped month data %s/%s/%s/%s/%s, skipping",
+                        scope, state_code, segment_code, fuel_group, yr,
+                    )
+                if progress_cb:
+                    progress_cb(
+                        f"{state_code}: Maker x Month Wise "
+                        f"({segment_code}, {fuel_group}, {yr})"
+                    )
     return frames
 
 
